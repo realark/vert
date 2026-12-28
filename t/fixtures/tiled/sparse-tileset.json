@@ -1,0 +1,36 @@
+{
+  "type": "tileset", "version": "1.10", "tiledversion": "1.12.2",
+  "name": "sparse", "columns": 4, "tilecount": 12,
+  "tilewidth": 16, "tileheight": 24,
+  "image": "sparse.png", "imagewidth": 64, "imageheight": 72,
+  "margin": 0, "spacing": 0, "objectalignment": "bottomleft",
+  "tiles": [
+    {
+      "id": 7,
+      "properties": [
+        {"name": "tile-reassigns", "type": "string", "value": "'(0.75 7 0.25 2)"},
+        {"name": "material", "type": "string", "value": ":stone"}
+      ],
+      "objectgroup": {
+        "type": "objectgroup",
+        "objects": [
+          {
+            "id": 9, "name": "ledge", "type": "solid", "x": 1, "y": 3,
+            "width": 14, "height": 5, "rotation": 0,
+            "properties": [{"name": "one-way", "type": "string", "value": "t"}]
+          },
+          {
+            "id": 10, "name": "slope", "type": "solid", "x": 2, "y": 4,
+            "width": 0, "height": 0, "rotation": 0,
+            "polygon": [{"x": 0, "y": 0}, {"x": 12, "y": 0}, {"x": 12, "y": 8}],
+            "properties": [{"name": "friction", "type": "float", "value": 0.5}]
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "properties": [{"name": "material", "type": "string", "value": ":grass"}]
+    }
+  ]
+}

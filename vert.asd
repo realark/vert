@@ -164,6 +164,7 @@
                #:cl-freetype2
                #:glkit
                #:cl-annot
+               #:cl-json
                #:log4cl
                #:bordeaux-threads
                #:trivial-garbage
@@ -180,6 +181,7 @@
                (:file "events-test")
                (:file "cache-test")
                (:file "spatial-partition-test")
+               (:file "tiled-test")
                (:file "integration-tests"))
   :around-compile "(lambda (compile-fn)
                      (annot:enable-annot-syntax)

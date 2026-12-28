@@ -1,0 +1,7 @@
+{
+  "type": "tileset", "version": "1.10", "tiledversion": "1.12.2",
+  "name": "plain", "columns": 3, "tilecount": 3,
+  "tilewidth": 16, "tileheight": 24,
+  "image": "plain.png", "imagewidth": 48, "imageheight": 24,
+  "margin": 0, "spacing": 0
+}

@@ -69,8 +69,8 @@
   @export
   (defun make-tiled-object (&key props)
     (when (assoc :gid props)
-      ;; tiled uses a y == up coordinate system for image-objects.
-      ;; convert the y prop to its vert equivalent
+      ;; Orthogonal tile objects use a bottom-left anchor, unlike rectangles.
+      ;; Convert to Vert's top-left anchor without changing their height.
       (setf (cdr (assoc :y props))
             (- (cdr (assoc :y props))
                (cdr (assoc :height props)))))
@@ -92,110 +92,173 @@
 @export
 (defun read-tiled-file (tiled-scene)
   (declare (tiled-scene tiled-scene))
-  (labels ((tilemap-name-to-key (tilemap-name)
-             (or (parse-integer tilemap-name :junk-allowed t)
-                 (alexandria:make-keyword (string-upcase tilemap-name))))
+  (labels ((tilemap-name-to-key (name)
+             (alexandria:make-keyword (string-upcase name)))
            (json-val (json key)
              (cdr (assoc key json)))
+           (unsupported (path description)
+             (error "Error reading ~A: unsupported Tiled ~A." path description))
+           (normalize-properties (json path)
+             ;; Keep the alist API used by game callbacks, not the wire format.
+             (let ((properties (assoc :properties json)))
+               (when properties
+                 (setf (cdr properties)
+                       (loop :for property :in (cdr properties)
+                             :for name = (and (consp property)
+                                              (consp (car property))
+                                              (json-val property :name))
+                             :do (unless (and (stringp name)
+                                              (assoc :value property))
+                                   (unsupported path "properties (expected name/type/value records)"))
+                             :collect (cons (tilemap-name-to-key name)
+                                            (json-val property :value))))))
+             json)
+           (check-gid (gid path)
+             ;; Tiled's four high bits encode flips/rotations, not tile indices.
+             (unless (typep gid '(integer 0 #x0fffffff))
+               (unsupported path "GID (expected an unflipped, nonnegative tile ID)")))
+           (normalize-object (object path)
+             (when (assoc :template object)
+               (unsupported path "object templates"))
+             (when (assoc :gid object)
+               (check-gid (json-val object :gid) path))
+             (normalize-properties object path))
+           (check-zero-fields (json keys path)
+             (dolist (key keys)
+               (when (and (assoc key json)
+                          (not (and (numberp (json-val json key))
+                                    (zerop (json-val json key)))))
+                 (unsupported path key))))
            (read-tileset (tileset-path)
              (with-open-file (tileset-stream tileset-path)
-               (let* ((json:*json-identifier-name-to-lisp* #'identity)
-                      (json:*identifier-name-to-key* #'tilemap-name-to-key)
-                      (json (json:decode-json tileset-stream))
-                      (image-path (concatenate 'string
-                                               (directory-namestring tileset-path)
-                                               (json-val json :image)))
+               (let* ((json (json:decode-json tileset-stream))
+                      (image (json-val json :image))
+                      (columns (json-val json :columns))
                       (tile-properties (make-hash-table :test #'equalp))
-                      (tile-objects-hash (make-hash-table :test #'equalp)))
-                 (loop :for tile-props :in (json-val json :tileproperties) :do
-                      (when (> (length tile-props) 1)
-                        (let ((tile-id (first tile-props))
-                              (prop-hash (make-hash-table :test #'equalp)))
-                          (loop :for prop :in (rest tile-props) :do
-                               (let ((prop-key (car prop))
-                                     (prop-val (cdr prop)))
-                                 (setf (gethash prop-key prop-hash)
-                                       prop-val)))
-                          ;; add to tile-properties hash
-                          (setf (gethash tile-id tile-properties)
-                                prop-hash))))
-                 (loop :for tile-json :in (json-val json :tiles) :do
-                      ;; read object group for object collisions
-                      (when (and (listp tile-json)
-                                 (json-val (cdr tile-json) :objectgroup)
-                                 (json-val (json-val (cdr tile-json) :objectgroup) :objects))
-                        (loop :with tile-id = (car tile-json)
-                           :for tile-object-json
-                           :in (json-val (json-val (cdr tile-json) :objectgroup) :objects)
-                           :do
-                             (unless (gethash tile-id tile-objects-hash)
-                               (setf (gethash tile-id tile-objects-hash) (make-array 1 :fill-pointer 0 :adjustable t)))
-                             (let ((tile-objects-array (gethash tile-id tile-objects-hash)))
-                               (vector-push-extend
-                                tile-object-json
-                                tile-objects-array)))))
-                 (make-tileset :image-source image-path
-                               :columns (json-val json :columns)
+                      (tile-objects (make-hash-table :test #'equalp))
+                      (tile-ids (make-hash-table)))
+                 (when (assoc :tileproperties json)
+                   (unsupported tileset-path "legacy tileproperties"))
+                 (unless (and (stringp image) (typep columns '(integer 1 *)))
+                   (unsupported tileset-path "image-collection tilesets (expected a spritesheet)"))
+                 (check-zero-fields json '(:margin :spacing) tileset-path)
+                 (check-zero-fields (json-val json :tileoffset) '(:x :y) tileset-path)
+                 (unless (member (json-val json :objectalignment)
+                                 '(nil "unspecified" "bottomleft") :test #'equal)
+                   (unsupported tileset-path "tile-object alignment (expected bottomleft)"))
+                 (dolist (tile-json (json-val json :tiles))
+                   (let ((tile-id (and (consp tile-json)
+                                       (consp (car tile-json))
+                                       (json-val tile-json :id))))
+                     (unless (typep tile-id '(integer 0 *))
+                       (unsupported tileset-path "tiles (expected records with explicit IDs)"))
+                     (when (gethash tile-id tile-ids)
+                       (error "Error reading ~A: duplicate tile ID ~A." tileset-path tile-id))
+                     (setf (gethash tile-id tile-ids) t)
+                     (when (or (assoc :animation tile-json) (assoc :image tile-json))
+                       (unsupported tileset-path "animated or per-tile images"))
+                     (normalize-properties tile-json tileset-path)
+                     (let ((properties (json-val tile-json :properties))
+                           (objects (json-val (json-val tile-json :objectgroup) :objects)))
+                       (when properties
+                         (let ((property-hash (make-hash-table :test #'equalp)))
+                           (dolist (property properties)
+                             (setf (gethash (car property) property-hash) (cdr property)))
+                           (setf (gethash tile-id tile-properties) property-hash)))
+                       (when objects
+                         ;; Collision geometry remains tile-local: no tile-object
+                         ;; y-anchor correction is applied to these raw records.
+                         (dolist (object objects)
+                           (normalize-object object tileset-path))
+                         (setf (gethash tile-id tile-objects)
+                               (make-array (length objects)
+                                           :initial-contents objects
+                                           :fill-pointer (length objects)
+                                           :adjustable t))))))
+                 (make-tileset :image-source
+                               (namestring (merge-pathnames image tileset-path))
+                               :columns columns
                                :tile-width (json-val json :tilewidth)
                                :tile-height (json-val json :tileheight)
-                               :tile-objects tile-objects-hash
+                               :tile-objects tile-objects
                                :tile-properties tile-properties))))
-           (tileset-for-tile (tile-number tilesets-cache)
-             "Returns values TILESET GID of the tileset for TILE-NUMBER"
+           (tileset-for-tile (tile-number tilesets-cache path)
+             "Return TILESET and its greatest FIRSTGID not exceeding TILE-NUMBER."
              (loop :with active-gid = nil
-                   :for tileset-gid :being :the hash-keys :of tilesets-cache :do
-                     (when (>= tile-number tileset-gid)
-                       (setf active-gid tileset-gid))
-                   :finally (return (values (gethash active-gid tilesets-cache) active-gid)))))
-    (with-slots ((tiled-map-path  tiled-map)) tiled-scene
-      (with-open-file (stream tiled-map-path)
-        (let* ((json:*json-identifier-name-to-lisp* #'identity)
-               (json:*identifier-name-to-key* #'tilemap-name-to-key)
-               (json (json:decode-json stream))
-               (map-num-cols (json-val json :width))
-               (map-num-rows (json-val json :height))
-               (map-tile-width (json-val json :tilewidth))
-               (map-tile-height (json-val json :tileheight))
-               (map-orientation (json-val json :orientation))
-               (map-render-order (json-val json :renderorder))
-               (tilesets (make-hash-table :test #'equalp))
-               (layers (json-val json :layers)))
-          ;; assert tiled options are supported
-          (unless (equalp "orthogonal" map-orientation)
-            (error "Error reading ~A. orientation = ~A unsupported."
-                   tiled-map-path
-                   map-orientation))
-          (unless (equalp "right-down" map-render-order)
-            (error "Error reading ~A. render-order = ~A unsupported."
-                   tiled-map-path
-                   map-render-order))
-          (on-map-read tiled-scene tiled-map-path map-num-cols map-num-rows map-tile-width map-tile-height)
-
-          (loop :for tileset-json :in (json-val json :tilesets) :do
-            (setf (gethash (json-val tileset-json :firstgid) tilesets)
-                  (read-tileset (concatenate 'string
-                                             (directory-namestring tiled-map-path)
-                                             (json-val tileset-json :source)))))
-
-          (loop :for layer-json :in layers :do
-            (alexandria:switch ((json-val layer-json :type) :test #'equalp)
-              ("tilelayer"
-               (loop :for tile-number :in (json-val layer-json :data) :for i :from 0 :do
-                 (unless (= 0 tile-number)
-                   (multiple-value-bind (tileset gid) (tileset-for-tile tile-number tilesets)
-                     (multiple-value-bind (map-row map-col) (floor i map-num-cols)
-                       (let ((source-tile-id (- tile-number gid)))
-                         (multiple-value-bind (source-row source-col) (tileset-source-row-col tileset source-tile-id)
-                           (on-tile-read tiled-scene
-                                         layer-json
-                                         tileset
-                                         (- tile-number gid)
-                                         map-col
-                                         map-row
-                                         source-tile-id
-                                         source-col
-                                         source-row))))))))
-              ("objectgroup"
-               (loop :for object-json :in (json-val layer-json :objects):do
-                 (on-object-read tiled-scene (make-tiled-object :props object-json))))))
-          (values))))))
+                   :for tileset-gid :being :the hash-keys :of tilesets-cache
+                   :when (and (<= tileset-gid tile-number)
+                              (or (null active-gid) (> tileset-gid active-gid)))
+                     :do (setf active-gid tileset-gid)
+                   :finally
+                      (unless active-gid
+                        (error "Error reading ~A: no tileset for GID ~A." path tile-number))
+                      (return (values (gethash active-gid tilesets-cache) active-gid)))))
+    (with-slots ((tiled-map-path tiled-map)) tiled-scene
+      (let ((json:*json-identifier-name-to-lisp* #'identity)
+            (json:*identifier-name-to-key* #'tilemap-name-to-key))
+        (with-open-file (stream tiled-map-path)
+          (let* ((json (json:decode-json stream))
+                 (map-num-cols (json-val json :width))
+                 (map-num-rows (json-val json :height))
+                 (map-tile-width (json-val json :tilewidth))
+                 (map-tile-height (json-val json :tileheight))
+                 (tilesets (make-hash-table :test #'equalp)))
+            (unless (equal "orthogonal" (json-val json :orientation))
+              (unsupported tiled-map-path "orientation (expected orthogonal)"))
+            (unless (equal "right-down" (json-val json :renderorder))
+              (unsupported tiled-map-path "render order (expected right-down)"))
+            (unless (member (json-val json :infinite) '(nil :false))
+              (unsupported tiled-map-path "infinite maps"))
+            (on-map-read tiled-scene tiled-map-path map-num-cols map-num-rows
+                         map-tile-width map-tile-height)
+            (dolist (tileset-json (json-val json :tilesets))
+              (let ((source (json-val tileset-json :source))
+                    (firstgid (json-val tileset-json :firstgid)))
+                (unless (stringp source)
+                  (unsupported tiled-map-path "embedded tilesets (expected external JSON)"))
+                (unless (typep firstgid '(integer 1 #x0fffffff))
+                  (error "Error reading ~A: invalid tileset firstgid ~A."
+                         tiled-map-path firstgid))
+                (when (gethash firstgid tilesets)
+                  (error "Error reading ~A: duplicate tileset firstgid ~A."
+                         tiled-map-path firstgid))
+                (setf (gethash firstgid tilesets)
+                      (read-tileset (merge-pathnames source tiled-map-path)))))
+            (dolist (layer-json (json-val json :layers))
+              (normalize-properties layer-json tiled-map-path)
+              (check-zero-fields layer-json '(:x :y :offsetx :offsety) tiled-map-path)
+              (cond
+                ((equal "tilelayer" (json-val layer-json :type))
+                 (when (or (assoc :chunks layer-json)
+                           (assoc :encoding layer-json)
+                           (assoc :compression layer-json))
+                   (unsupported tiled-map-path "chunked or encoded tile data"))
+                 (let ((data (json-val layer-json :data)))
+                   (unless (and (listp data)
+                                (eql map-num-cols (json-val layer-json :width))
+                                (eql map-num-rows (json-val layer-json :height))
+                                (= (length data) (* map-num-cols map-num-rows)))
+                     (unsupported tiled-map-path "tile data (expected a map-sized numeric array)"))
+                   (loop :for tile-number :in data :for i :from 0 :do
+                     (check-gid tile-number tiled-map-path)
+                     (unless (zerop tile-number)
+                       (multiple-value-bind (tileset gid)
+                           (tileset-for-tile tile-number tilesets tiled-map-path)
+                         (multiple-value-bind (map-row map-col) (floor i map-num-cols)
+                           (let ((source-tile-id (- tile-number gid)))
+                             (multiple-value-bind (source-row source-col)
+                                 (tileset-source-row-col tileset source-tile-id)
+                               ;; Preserve the established positional callback API:
+                               ;; local ID, map col/row, source ID, source col/row.
+                               (on-tile-read tiled-scene layer-json tileset
+                                             source-tile-id map-col map-row
+                                             source-tile-id source-col source-row)))))))))
+                ((equal "objectgroup" (json-val layer-json :type))
+                 (dolist (object-json (json-val layer-json :objects))
+                   (on-object-read tiled-scene
+                                   (make-tiled-object
+                                    :props (normalize-object object-json tiled-map-path)))))
+                (t
+                 (unsupported tiled-map-path
+                              (format nil "layer type ~S" (json-val layer-json :type))))))
+            (values)))))))

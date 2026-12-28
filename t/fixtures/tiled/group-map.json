@@ -1,0 +1,9 @@
+{
+  "type": "map", "version": "1.10", "tiledversion": "1.12.2",
+  "orientation": "orthogonal", "renderorder": "right-down", "infinite": false,
+  "width": 1, "height": 1, "tilewidth": 16, "tileheight": 16,
+  "tilesets": [],
+  "layers": [{"type": "group", "name": "Nested", "layers": [
+    {"type": "objectgroup", "objects": [{"id": 1, "name": "lost", "type": "marker", "x": 1, "y": 2, "width": 3, "height": 4}]}
+  ]}]
+}

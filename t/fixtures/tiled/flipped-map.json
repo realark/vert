@@ -1,0 +1,7 @@
+{
+  "type": "map", "version": "1.10", "tiledversion": "1.12.2",
+  "orientation": "orthogonal", "renderorder": "right-down", "infinite": false,
+  "width": 1, "height": 1, "tilewidth": 16, "tileheight": 24,
+  "tilesets": [{"firstgid": 1, "source": "plain-tileset.json"}],
+  "layers": [{"type": "tilelayer", "width": 1, "height": 1, "data": [2147483649]}]
+}

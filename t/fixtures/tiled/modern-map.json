@@ -1,0 +1,45 @@
+{
+  "type": "map", "version": "1.10", "tiledversion": "1.12.2",
+  "orientation": "orthogonal", "renderorder": "right-down", "infinite": false,
+  "width": 3, "height": 2, "tilewidth": 16, "tileheight": 24,
+  "tilesets": [
+    {"firstgid": 100, "source": "sparse-tileset.json"},
+    {"firstgid": 1, "source": "plain-tileset.json"},
+    {"firstgid": 50, "source": "plain-tileset.json"}
+  ],
+  "layers": [
+    {
+      "id": 1, "name": "Ground", "type": "tilelayer",
+      "width": 3, "height": 2, "x": 0, "y": 0,
+      "data": [107, 0, 3, 1, 50, 102],
+      "properties": [
+        {"name": "z", "type": "string", "value": "-2"},
+        {"name": "label", "type": "string", "value": "\"understory\""}
+      ]
+    },
+    {
+      "id": 2, "name": "Actors", "type": "objectgroup",
+      "properties": [{"name": "zone", "type": "string", "value": ":forest"}],
+      "objects": [
+        {
+          "id": 41, "name": "gate", "type": "portal", "x": 12.5, "y": 20,
+          "width": 18, "height": 30, "rotation": 0,
+          "properties": [
+            {"name": "destination", "type": "string", "value": "'(next-room :entry \"west\")"},
+            {"name": "z", "type": "string", "value": "(+ 2 3)"},
+            {"name": "123label", "type": "string", "value": "\"kept verbatim\""},
+            {"name": "count", "type": "int", "value": 7},
+            {"name": "speed", "type": "float", "value": 1.25},
+            {"name": "enabled", "type": "bool", "value": true}
+          ]
+        },
+        {
+          "id": 42, "name": "banner", "type": "decoration", "gid": 107,
+          "x": 48, "y": 72, "width": 16, "height": 24, "rotation": 0,
+          "properties": [{"name": "caption", "type": "string", "value": "\"line one\nline two\""}]
+        },
+        {"id": 43, "name": "", "type": "marker", "x": 1, "y": 2, "width": 0, "height": 0}
+      ]
+    }
+  ]
+}
