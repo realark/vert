@@ -179,6 +179,7 @@
   :components ((:file "test-runner")
                (:file "core-test")
                (:file "events-test")
+               (:file "game-stats-test")
                (:file "cache-test")
                (:file "spatial-partition-test")
                (:file "tiled-test")

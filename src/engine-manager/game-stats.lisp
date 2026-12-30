@@ -124,7 +124,7 @@
 ;;;; GC stats utils
 (let ((gc-count 0)
       (last-gc-time-ms 0)
-      (gc-timer 0))
+      (gc-timer sb-ext:*gc-run-time*))
   (defun gc-callback ()
     (incf gc-count)
     (setf
@@ -149,8 +149,28 @@
    (stats-array :initform (make-array 10 :element-type 'string :initial-element ""))
    (render-timer :initform (make-instance 'frame-timer :prefix "r "))
    (update-timer :initform (make-instance 'frame-timer :prefix "u "))
-   (last-measured-heap-size :initform (sb-kernel:dynamic-usage)))
+   (last-allocation-timestamp :initform nil)
+   (last-measured-bytes-consed :initform 0))
   (:documentation "Game-stats which is invoked at specific times by the engine-manager."))
+
+(defun sample-allocation-rate (stats timestamp bytes-consed)
+  "Sample process-wide allocation in decimal MB/s using internal real time.
+Return NIL until a nonzero interval is available. Same-tick samples retain the
+baseline so their allocations are included in the next interval."
+  (with-slots (last-allocation-timestamp last-measured-bytes-consed) stats
+    (cond
+      ((null last-allocation-timestamp)
+       (setf last-allocation-timestamp timestamp
+             last-measured-bytes-consed bytes-consed)
+       nil)
+      ((= timestamp last-allocation-timestamp) nil)
+      (t
+       (prog1
+           (/ (* (- bytes-consed last-measured-bytes-consed)
+                 (float internal-time-units-per-second))
+              (* (- timestamp last-allocation-timestamp) 1.0e6))
+         (setf last-allocation-timestamp timestamp
+               last-measured-bytes-consed bytes-consed))))))
 
 (defun pre-update-frame (vert-stats)
   (with-slots (update-timer) vert-stats
@@ -191,19 +211,19 @@
                (incf index))
           (setf (elt stats-array index) (format nil "GC#: ~A" (current-gc-count)))
           (incf index)
-          (setf (elt stats-array index) (format nil "GC-ms: ~A" (last-gc-time-ms)))
+          (setf (elt stats-array index) (format nil "GC-cpu-ms: ~A" (last-gc-time-ms)))
           (incf index)
 
-          (with-slots (last-measured-heap-size) builtin-stats
-            (let* ((current-heap-size (sb-kernel:dynamic-usage))
-                   (current-heap-size-mb (truncate-float (/ (sb-kernel:dynamic-usage) #.(expt 10.0 6)) 1))
-                   (heap-delta (- current-heap-size last-measured-heap-size))
-                   (seconds-since-last-measure (/ refresh-frequency-ms 1000.0)))
-              (setf last-measured-heap-size current-heap-size)
-              (setf (elt stats-array index) (format nil "heap-mb: ~A" current-heap-size-mb))
-              (incf index)
-              (setf (elt stats-array index) (format nil "mb/s: ~A" (truncate-float (/ heap-delta #.(expt 10.0 6)) 3)))
-              (incf index))))))
+          (let ((current-heap-size-mb (truncate-float (/ (sb-kernel:dynamic-usage) 1.0e6) 1))
+                (allocation-rate (sample-allocation-rate builtin-stats
+                                                         (get-internal-real-time)
+                                                         (sb-ext:get-bytes-consed))))
+            (setf (elt stats-array index) (format nil "heap-mb: ~A" current-heap-size-mb))
+            (incf index)
+            (setf (elt stats-array index)
+                  (format nil "alloc-mb/s: ~A"
+                          (if allocation-rate (truncate-float allocation-rate 3) "--")))
+            (incf index)))))
     stats-array))
 
 ;;;; dev-mode hud
