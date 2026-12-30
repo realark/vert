@@ -134,19 +134,10 @@ reach a steady capacity and stop growing."
     (event-subscribe pub sub1 test-thing)
     (event-subscribe pub sub2 test-thing)
     (event-subscribe pub sub3 test-thing some-other-event)
-    (prove:is (slot-value pub 'event-subscribers)
-              (%make-hash (list 'test-thing (vector sub1 sub2 sub3)
-                                'some-other-event (vector sub3)))
-              :test #'%hash-tables-equalp
-              "All subs in subscriber list")
+    ;; Duplicate subscriptions must not deliver duplicate callbacks.
+    (event-subscribe pub sub1 test-thing)
     (event-unsubscribe pub sub3 test-thing)
-    (prove:is (slot-value pub 'event-subscribers)
-              (%make-hash (list 'test-thing (vector sub1 sub2)
-                                'some-other-event (vector sub3)))
-              :test #'%hash-tables-equalp
-              "sub3 removed from test-thing event")
-    ;; (event-subscribe pub sub3 test-thing some-other-event)
-    ;; (event-unsubscribe pub sub3 test-thing)
+    (event-unsubscribe pub sub3 test-thing)
     (loop :for i :from 0 :below num-events :do
       (event-publish 'test-thing pub 1 2))
     (events-run-pending)
@@ -188,29 +179,41 @@ reach a steady capacity and stop growing."
               ;; global handler body produces the same list structure as the pub list
               "Global handler invoked")))
 
-(defun %make-hash (plist)
-  "Make a hash table out of PLIST"
-  (let ((h (make-hash-table :test #'eq)))
-    (loop :for (k v) :on plist :by #'cddr :while v :do
-      (setf (gethash k h) v))
-    h))
+(declaim (notinline %subscribe-ephemeral-test-sub))
+(defun %subscribe-ephemeral-test-sub (pub)
+  (let ((sub (make-instance 'test-sub)))
+    (event-subscribe pub sub test-thing)
+    (tg:make-weak-pointer sub)))
 
-(defun %hash-tables-equalp (hash1 hash2)
-  (and (= (hash-table-count hash1)
-          (hash-table-count hash2))
-       (loop :for key1 :being :the hash-keys :of hash1
-               :using (hash-value value1) :do
-                 ;; remove impl null padding
-                 (let ((value1 (remove-if #'null value1))
-                       (value2 (remove-if #'null (gethash key1 hash2 #()))))
-                   (unless (and (= (length value1)
-                                   (length value2))
-                                (loop :for v1 :across value1
-                                      :for v2 :across value2 :do
-                                        (unless (equalp v1 v2)
-                                          (return nil))
-                                      :finally
-                                         (return t)))
-                     (return nil)))
-             :finally
-                (return t))))
+(prove:deftest test-events-weak-subscribers
+  (let ((%pending-events% (make-array 0 :adjustable t :fill-pointer 0))
+        (%event-bus% (make-array 0 :adjustable t :fill-pointer 0))
+        (%event-object-pool% (make-array 0 :adjustable t :fill-pointer 0))
+        (%test-thing-pub-body-invokes% nil)
+        (%test-thing-sub-body-invokes% nil)
+        (%test-thing-global-invokes% nil)
+        (pub (make-instance 'test-pub))
+        (live (make-instance 'test-sub))
+        (replacement (make-instance 'test-sub)))
+    (let ((expired (%subscribe-ephemeral-test-sub pub)))
+      (event-subscribe pub live test-thing)
+      (tg:gc :full t)
+      (prove:is (tg:weak-pointer-value expired) nil
+                "A publisher does not keep its subscribers alive"))
+    (event-publish test-thing pub 1 2)
+    (events-run-pending)
+    (prove:is %test-thing-sub-body-invokes%
+              (list (list pub live 1 2))
+              :test #'equalp
+              "Dispatch skips collected subscribers")
+    (setf %test-thing-sub-body-invokes% nil)
+    ;; A dead slot before an existing subscriber must not defeat deduplication.
+    (event-subscribe pub live test-thing)
+    (event-subscribe pub replacement test-thing)
+    (event-unsubscribe pub live test-thing)
+    (event-publish test-thing pub 3 4)
+    (events-run-pending)
+    (prove:is %test-thing-sub-body-invokes%
+              (list (list pub replacement 3 4))
+              :test #'equalp
+              "Collected slots accept new subscribers without reviving removed ones")))

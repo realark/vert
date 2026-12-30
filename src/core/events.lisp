@@ -1,7 +1,7 @@
 (in-package :recurse.vert)
 
 (defclass event-publisher ()
-  ((event-subscribers :documentation "event-name-symbol -> (weak) array of subs"))
+  ((event-subscribers :documentation "event-name-symbol -> array of weak subscriber pointers"))
   (:documentation "An object which may publish events"))
 
 ;; lazy initialize event map
@@ -104,8 +104,10 @@ Do not call this function from game code. It will be invoked by the engine at th
     (%event-pub name publisher args)
     (when (typep publisher 'event-publisher)
       (with-slots ((subs event-subscribers)) publisher
-        (loop :for sub :across (the vector (gethash name subs #())) :do
-          (%event-sub name publisher sub args))))))
+        (loop :for pointer :across (the vector (gethash name subs #()))
+              :for sub = (and pointer (tg:weak-pointer-value pointer))
+              :when sub :do
+                (%event-sub name publisher sub args))))))
 
 ;;;; Basic Event pub/sub api
 
@@ -211,12 +213,13 @@ Do not call this function from game code. It will be invoked by the engine at th
        (loop :for event-name :across #(,@event-names) :do
             (let ((sub-list (gethash event-name event-subscribers)))
               (unless sub-list
-                (setf sub-list (sb-ext:make-weak-vector 1 :initial-element nil)
+                (setf sub-list (make-array 1 :initial-element nil)
                       (gethash event-name event-subscribers) sub-list))
               (locally (declare ((simple-array) sub-list))
                 (loop :with first-null-index = nil
                    :for i :from 0 :below (length sub-list) :do
-                     (let ((sub (elt sub-list i)))
+                     (let* ((pointer (elt sub-list i))
+                            (sub (and pointer (tg:weak-pointer-value pointer))))
                        (cond ((and (null first-null-index)
                                    (null sub))
                               (setf first-null-index i))
@@ -228,13 +231,10 @@ Do not call this function from game code. It will be invoked by the engine at th
                      (unless first-null-index
                        ;; resize list if no empty spaces
                        (setf first-null-index (length sub-list)
-                             sub-list (recurse.vert::simple-array-double-size
-                                       sub-list
-                                       :new-array (sb-ext:make-weak-vector (* 2 (length sub-list))
-                                                                           :initial-element nil))
+                             sub-list (recurse.vert::simple-array-double-size sub-list)
                              (gethash event-name event-subscribers) sub-list))
                      (setf (elt sub-list first-null-index)
-                           ,subscriber))))))))
+                           (tg:make-weak-pointer ,subscriber)))))))))
 
 @export
 (defmacro event-unsubscribe (publisher subscriber &rest event-names)
@@ -246,9 +246,11 @@ Do not call this function from game code. It will be invoked by the engine at th
          (when sub-list
            (locally (declare ((simple-array) sub-list))
              (loop :for i :from 0 :below (length sub-list) :do
-               (when (eq ,subscriber (elt sub-list i))
-                 (setf (elt sub-list i) nil)
-                 (return)))))))))
+               (let ((pointer (elt sub-list i)))
+                 (when (and pointer
+                            (eq ,subscriber (tg:weak-pointer-value pointer)))
+                   (setf (elt sub-list i) nil)
+                   (return))))))))))
 
 ;;;; Global Subscribers
 
