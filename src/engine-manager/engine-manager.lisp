@@ -134,6 +134,43 @@ If RELEASE-EXISTING-SCENE is non-nil (the default), the current active-scene wil
                        :run-full-gc run-full-gc)))
   (values))
 
+(defgeneric update-game-step (engine-manager)
+  (:documentation "Run one simulation update, including pending events and update statistics.")
+  (:method ((engine-manager engine-manager))
+    (declare (optimize (speed 3)))
+    (with-accessors ((active-scene active-scene)
+                     (game-stats game-stats))
+        engine-manager
+      (when (get-dev-config 'dev-mode-performance-hud)
+        (loop :for stats :across game-stats :do
+             (when (typep stats 'builtin-vert-stats)
+               (pre-update-frame stats))))
+      (events-run-pending)
+      (update active-scene)
+      (when (get-dev-config 'dev-mode-performance-hud)
+        (loop :for stats :across game-stats :do
+             (when (typep stats 'builtin-vert-stats)
+               (post-update-frame stats)))))))
+
+(defgeneric advance-game-simulation (engine-manager delta-ns)
+  (:documentation "Accumulate elapsed nanoseconds, run due updates, and return the single-float render interpolation fraction.")
+  (:method ((engine-manager engine-manager) delta-ns)
+    (declare (optimize (speed 3))
+             (fixnum delta-ns))
+    (with-accessors ((lag lag-ns)) engine-manager
+      (declare (fixnum lag))
+      (let ((timestep-ns (* *timestep* #.(expt 10 6))))
+        (declare (fixnum timestep-ns))
+        (incf lag delta-ns)
+        (when (>= lag (* 10 timestep-ns))
+          ;; update thread was likely just blocked on debugging. Don't try to catch up.
+          (log:warn "Update thread very far behind. Resetting to a good state.~%")
+          (setf lag timestep-ns))
+        (loop :while (>= lag timestep-ns) :do
+             (decf lag timestep-ns)
+             (update-game-step engine-manager))
+        (coerce (/ lag timestep-ns) 'single-float)))))
+
 (defgeneric game-loop-iteration (engine-manager)
   (:documentation "Run a single iteration of the game loop.")
   (:method ((engine-manager engine-manager))
@@ -152,52 +189,30 @@ If RELEASE-EXISTING-SCENE is non-nil (the default), the current active-scene wil
     ;; plus, GC isn't much of an issue (as long as I keep an eye on consing)
     (with-accessors ((active-scene active-scene)
                      (renderer rendering-context)
-                     (lag lag-ns)
                      (game-stats game-stats)
                      (stats-hud stats-hud)
                      (last-loop-start last-loop-start-ns))
         engine-manager
-      (declare (fixnum last-loop-start lag))
+      (declare (fixnum last-loop-start))
       (let* ((now-ns (ticks-nanos))
-             (delta-ns (- (the fixnum now-ns) last-loop-start))
-             (timestep-ns (* *timestep* #.(expt 10 6))))
-        (declare (fixnum now-ns delta-ns timestep-ns))
+             (delta-ns (- (the fixnum now-ns) last-loop-start)))
+        (declare (fixnum now-ns delta-ns))
         (setf last-loop-start now-ns)
-        (incf lag delta-ns)
-
-        (when (>= lag (* 10 timestep-ns))
-          ;; update thread was likely just blocked on debugging. Don't try to catch up.
-          (log:warn "Update thread very far behind. Resetting to a good state.~%")
-          (setf lag timestep-ns))
-        (loop :for i :from 0 :while (>= lag timestep-ns) :do
-             (decf lag timestep-ns)
-             (when (get-dev-config 'dev-mode-performance-hud)
-               (loop :for stats :across game-stats :do
-                    (when (typep stats 'builtin-vert-stats)
-                      (pre-update-frame stats))))
-             (events-run-pending)
-             (update active-scene)
-             (when (get-dev-config 'dev-mode-performance-hud)
-               (loop :for stats :across game-stats :do
-                    (when (typep stats 'builtin-vert-stats)
-                      (post-update-frame stats)))))
-        (when (get-dev-config 'dev-mode-performance-hud)
-          (loop :for stats :across game-stats :do
-               (when (typep stats 'builtin-vert-stats)
-                 (pre-render-frame stats))))
-        (render active-scene
-                (coerce (/ lag timestep-ns) 'single-float)
-                nil
-                renderer)
-        (when (get-dev-config 'dev-mode-performance-hud)
-          (render stats-hud 1.0 (slot-value engine-manager 'screen-camera) renderer))
-        (when (get-dev-config 'dev-mode-performance-hud)
-          (loop :for stats :across game-stats :do
-               (when (typep stats 'builtin-vert-stats)
-                 (post-render-frame stats))))
-        (render-game-window engine-manager)
-        (when (get-dev-config 'dev-powersave-render-cap)
-          (sleep 0.1))))))
+        (let ((update-percent (advance-game-simulation engine-manager delta-ns)))
+          (when (get-dev-config 'dev-mode-performance-hud)
+            (loop :for stats :across game-stats :do
+                 (when (typep stats 'builtin-vert-stats)
+                   (pre-render-frame stats))))
+          (render active-scene update-percent nil renderer)
+          (when (get-dev-config 'dev-mode-performance-hud)
+            (render stats-hud 1.0 (slot-value engine-manager 'screen-camera) renderer))
+          (when (get-dev-config 'dev-mode-performance-hud)
+            (loop :for stats :across game-stats :do
+                 (when (typep stats 'builtin-vert-stats)
+                   (post-render-frame stats))))
+          (render-game-window engine-manager)
+          (when (get-dev-config 'dev-powersave-render-cap)
+            (sleep 0.1)))))))
 
 (defgeneric run-game (engine-manager initial-scene-creator)
   (:documentation "Initialize ENGINE-MANAGER and start the game.
